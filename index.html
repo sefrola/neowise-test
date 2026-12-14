@@ -7,30 +7,109 @@
   <style>
     body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui, sans-serif; }
     textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0; padding: .5rem; font: inherit; }
-    button { padding: .4rem .8rem; font: inherit; }
-    pre { white-space: pre-wrap; }
+    button { padding: .4rem .8rem; font: inherit; cursor: pointer; }
+    .panel { margin-top: 1.5rem; padding: 1rem; border: 1px solid #ccc; border-radius: 6px; }
+    .panel[hidden] { display: none; }
+    .status-warn { color: #9a3412; font-weight: 500; }
+    .draft-box { white-space: pre-wrap; background: #f8fafc; padding: .75rem; border-radius: 4px; border: 1px solid #e2e8f0; margin-top: .5rem; }
   </style>
 </head>
 <body>
-  <h1>Входящие заявки</h1>
-  <form>
-    <label for="message">Текст заявки</label>
-    <textarea id="message" rows="4"></textarea>
-    <button type="submit">Разобрать заявку</button>
-  </form>
-  <pre id="result" aria-live="polite"></pre>
-  <script type="module">
-    const form = document.querySelector("form");
-    const result = document.querySelector("#result");
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
+<h1>Входящие заявки</h1>
+<form>
+  <label for="message">Текст заявки</label>
+  <textarea id="message" rows="4" placeholder="Введите текст обращения клиента..."></textarea>
+  <button type="submit">Разобрать заявку</button>
+</form>
+
+<section id="result" class="panel" aria-live="polite" hidden>
+  <div id="status-message"></div>
+  <p id="topic-row" hidden><strong>Тема:</strong> <span id="topic-value"></span></p>
+  <div id="draft-row" hidden>
+    <strong>Черновик ответа:</strong>
+    <div id="draft-value" class="draft-box"></div>
+  </div>
+</section>
+
+<script type="module">
+  const form = document.querySelector("form");
+  const messageInput = document.querySelector("#message");
+  const resultPanel = document.querySelector("#result");
+  const statusMessage = document.querySelector("#status-message");
+  const topicRow = document.querySelector("#topic-row");
+  const topicValue = document.querySelector("#topic-value");
+  const draftRow = document.querySelector("#draft-row");
+  const draftValue = document.querySelector("#draft-value");
+
+  const TOPIC_LABELS = {
+    delivery: "Доставка (delivery)",
+    pricing: "Стоимость и цены (pricing)",
+    other: "Другое (other)",
+  };
+
+  let currentController = null;
+  let latestRequestId = 0;
+
+  function resetOutput() {
+    statusMessage.textContent = "";
+    statusMessage.className = "";
+    topicValue.textContent = "";
+    draftValue.textContent = "";
+    topicRow.hidden = true;
+    draftRow.hidden = true;
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+
+    if (currentController) {
+      currentController.abort();
+    }
+    currentController = new AbortController();
+    const requestId = ++latestRequestId;
+
+    resetOutput();
+    resultPanel.hidden = false;
+    statusMessage.textContent = "Анализируем заявку...";
+
+    try {
       const reply = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: document.querySelector("#message").value }),
+        body: JSON.stringify({ text: messageInput.value }),
+        signal: currentController.signal,
       });
-      result.textContent = JSON.stringify(await reply.json(), null, 2);
-    });
-  </script>
+
+      const data = await reply.json();
+      if (requestId !== latestRequestId) return;
+
+      resetOutput();
+
+      if (!reply.ok || data.status === "invalid_input") {
+        statusMessage.textContent = "Введите непустой текст заявки.";
+        statusMessage.className = "status-warn";
+        return;
+      }
+
+      if (data.status === "manual_review") {
+        statusMessage.textContent = "Автоматический разбор не удался. Требуется ручная обработка заявки менеджером.";
+        statusMessage.className = "status-warn";
+        return;
+      }
+
+      if (data.status === "ready") {
+        topicValue.textContent = TOPIC_LABELS[data.topic] || data.topic;
+        draftValue.textContent = data.draft;
+        topicRow.hidden = false;
+        draftRow.hidden = false;
+      }
+    } catch (error) {
+      if (error.name === "AbortError" || requestId !== latestRequestId) return;
+      resetOutput();
+      statusMessage.textContent = "Ошибка сети при обращении к серверу.";
+      statusMessage.className = "status-warn";
+    }
+  });
+</script>
 </body>
 </html>
